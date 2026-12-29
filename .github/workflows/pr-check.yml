@@ -359,7 +359,7 @@ jobs:
                       assert not account_wording.search(p.read_text(encoding="utf-8")), p
           for name in ("README.md", "STATUS.md", "COMMERCIAL.md"):
               assert not account_wording.search(Path(name).read_text(encoding="utf-8")), name
-          assert "Allowlisted, identity-checked accounts" in (out / "headlines/index.html").read_text(encoding="utf-8")
+          assert "Accounts selected for this register" in (out / "headlines/index.html").read_text(encoding="utf-8")
           own = privacy_html[privacy_html.index('<section id="about-this-site">'):]
           assert "Every page on this site includes a single no-JavaScript GoatCounter image pixel" in own
           sitemap = out / "sitemap.xml"
@@ -367,4 +367,21 @@ jobs:
               assert "404" not in sitemap.read_text(encoding="utf-8"), "404 page must not be in the sitemap"
 
           print(f"Checked shared header and footer, internal links, sister sites, data update time and repository files on {len(pages)} pages.")
+          home_cards = re.findall(r'<div class="card">(.*?)</div>', home, re.S)
+          assert len(home_cards) == 6, "Expected six home-page cards"
+          for card in home_cards:
+              links = re.findall(r'<a href="(https://[^"]+)"[^>]*>(.*?)</a>', card)
+              assert len(links) == 1, "Home-page card must have one source link"
+              assert re.search(r"20\d\d", links[0][1]), "Home-page card source needs a date"
+              assert re.search(r"Checked \d{4}-\d{2}-\d{2}", card), "Home-page card needs a checked date"
+          for name in ("index.html", "tax-base/index.html", "enforcement/index.html", "headlines/index.html", "governance/index.html", "method/index.html"):
+              text = (out / name).read_text(encoding="utf-8")
+              assert "</h1>" + chr(10) + "<p>SARS Watch publishes figures released by SARS" in text, name
+          for page in pages:
+              text = page.read_text(encoding="utf-8")
+              assert not re.search(r"\b(?:pinned|allowlisted|allowlist|fail-closed|validation gates|standard and normal changes)\b", text, re.I), page
+          headlines = (out / "headlines/index.html").read_text(encoding="utf-8")
+          assert '<h2 id="x-register">' in headlines
+          assert len(re.findall(r"Published \d{1,2} [A-Z][a-z]+ \d{4}", headlines)) == 15
+          assert "R22.2 billion goods detained" not in (out / "enforcement/index.html").read_text(encoding="utf-8")
           PY
