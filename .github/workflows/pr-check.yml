@@ -1,0 +1,208 @@
+# Build and test from a clean checkout. This workflow only reads repository contents.
+name: Pull request check
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: pr-check / build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that local-only and restricted files are absent
+        run: |
+          python3 - <<'PY'
+          import fnmatch
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          def forbidden(path):
+              parts = [x.lower() for x in Path(path).parts]
+              name = parts[-1]
+              if name in {"indicators.csv", "x_headline_register.csv", "private-evidence.txt", "cname", ".env"}:
+                  return True
+              if any(x in {"drafts-local", "private-evidence", "private_evidence"} for x in parts):
+                  return True
+              return (fnmatch.fnmatch(name, "*.env") or fnmatch.fnmatch(name, ".env.*")
+                      or fnmatch.fnmatch(name, "*.local.*") or name.endswith(".local"))
+
+          tracked = [p for p in subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0") if p]
+          bad = {p for p in tracked if forbidden(p) or Path(p).is_symlink()}
+          for base, dirs, files in os.walk("."):
+              if base == ".":
+                  dirs[:] = [d for d in dirs if d != ".git"]
+              for n in dirs + files:
+                  rel = os.path.relpath(os.path.join(base, n))
+                  if forbidden(rel):
+                      bad.add(rel)
+          if bad:
+              print("Files that must not be stored here:")
+              print("\n".join(sorted(bad)))
+              sys.exit(1)
+          print("No local-only or restricted files found.")
+          PY
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Build
+        env:
+          BUILD_OUT: ${{ runner.temp }}/sarswatch-build
+        run: |
+          python3 - <<'PY'
+          import os
+          import shutil
+          import subprocess
+          from pathlib import Path
+
+          out = Path(os.environ["BUILD_OUT"])
+          if out.exists():
+              shutil.rmtree(out)
+          out.mkdir(parents=True)
+          files = [p for p in subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0") if p]
+          if not files:
+              raise SystemExit("No tracked files to build.")
+          for p in files:
+              if not p.startswith("public/assets/"):
+                  Path(p).read_bytes().decode("utf-8")
+          source = Path("public")
+          if source.exists():
+              allowed = {".html", ".css", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico"}
+              for p in sorted(source.rglob("*")):
+                  if p.is_symlink():
+                      raise SystemExit("Symbolic link in site content: " + str(p))
+                  if p.is_dir():
+                      continue
+                  rel = p.relative_to(source)
+                  if p.suffix.lower() not in allowed and rel.as_posix() != "robots.txt":
+                      raise SystemExit("Unsupported site file: " + str(p))
+                  if any(x in {"changes", "data", ".github"} for x in rel.parts):
+                      raise SystemExit("Repository file in site content: " + str(p))
+                  dest = out / rel
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copyfile(p, dest)
+          print("Checked", len(files), "repository files.")
+          print("Built", sum(1 for p in out.rglob("*") if p.is_file()), "site files.")
+          PY
+      - name: Test
+        env:
+          BUILD_OUT: ${{ runner.temp }}/sarswatch-build
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import unittest
+          from html.parser import HTMLParser
+          from pathlib import Path
+
+          out = Path(os.environ["BUILD_OUT"])
+
+          class Page(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.in_head = False
+                  self.noindex = False
+                  self.draft_depth = 0
+                  self.draft_text = []
+
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag == "head":
+                      self.in_head = True
+                  if tag == "meta" and self.in_head and (a.get("name") or "").lower() == "robots":
+                      values = {v.strip() for v in (a.get("content") or "").lower().split(",")}
+                      if {"noindex", "nofollow"} <= values:
+                          self.noindex = True
+                  if tag == "div" and "draft" in (a.get("class") or "").split() and a.get("role") == "note" and not self.draft_depth:
+                      self.draft_depth = 1
+                  elif tag == "div" and self.draft_depth:
+                      self.draft_depth += 1
+
+              def handle_endtag(self, tag):
+                  if tag == "head":
+                      self.in_head = False
+                  if tag == "div" and self.draft_depth:
+                      self.draft_depth -= 1
+
+              def handle_data(self, data):
+                  if self.draft_depth:
+                      self.draft_text.append(data)
+
+          class RepositoryTests(unittest.TestCase):
+              def test_required_files(self):
+                  for p in ["README.md", "LICENSE", "LICENSE-DATA", "STATUS.md",
+                            ".github/CODEOWNERS", ".github/workflows/pr-check.yml",
+                            ]:
+                      with self.subTest(path=p):
+                          self.assertTrue(Path(p).is_file())
+                          self.assertGreater(Path(p).stat().st_size, 0)
+
+              def test_change_record_exists(self):
+                  records = list(Path("changes").glob("*.md"))
+                  self.assertTrue(records)
+                  for p in records:
+                      self.assertGreater(p.stat().st_size, 0)
+
+              def test_licences(self):
+                  self.assertIn("GNU AFFERO GENERAL PUBLIC LICENSE", Path("LICENSE").read_text())
+                  self.assertIn("Attribution-ShareAlike 4.0 International", Path("LICENSE-DATA").read_text())
+
+              def test_workflow_ownership(self):
+                  rules = [line.split() for line in Path(".github/CODEOWNERS").read_text().splitlines()
+                           if line.strip() and not line.lstrip().startswith("#")]
+                  self.assertIn(["/.github/", "@GrokForum"], rules)
+                  self.assertIn(["/.github/workflows/", "@GrokForum"], rules)
+
+              def test_workflow_is_read_only(self):
+                  text = Path(".github/workflows/pr-check.yml").read_text()
+                  self.assertIn("\npermissions:\n  contents: read\n", text)
+                  self.assertIn("persist-credentials: false", text)
+                  for p in sorted(Path(".github/workflows").glob("*")):
+                      content = p.read_text()
+                      with self.subTest(path=str(p)):
+                          self.assertIsNone(re.search(r"(?m)^\s*[a-z-]+:\s*write\s*$", content))
+                          for token in ["write-" + "all", "pull_request" + "_target", "deploy-" + "pages",
+                                        "upload-" + "pages-artifact", "upload-" + "artifact"]:
+                              self.assertNotIn(token, content)
+                          self.assertIsNone(re.search(r"(?m)^\s*schedule:", content))
+
+              def test_output(self):
+                  self.assertTrue(out.is_dir())
+                  self.assertFalse(Path("CNAME").exists())
+                  files = sorted(p for p in out.rglob("*") if p.is_file())
+                  for p in files:
+                      rel = p.relative_to(out)
+                      self.assertNotIn(rel.parts[0], {"changes", "data", ".github", ".git"})
+                      self.assertNotIn(p.name, {"STATUS.md", "README.md", "CNAME", "INDICATORS.csv", "X_HEADLINE_REGISTER.csv"})
+                  pages = [p for p in files if p.suffix.lower() == ".html"]
+                  if pages:
+                      self.assertEqual((out / "robots.txt").read_text(), "User-agent: *\nDisallow: /\n")
+                  for p in pages:
+                      with self.subTest(page=str(p)):
+                          parser = Page()
+                          parser.feed(p.read_text())
+                          self.assertTrue(parser.noindex)
+                          self.assertTrue("".join(parser.draft_text).strip().startswith("DRAFT."))
+
+          if __name__ == "__main__":
+              unittest.main(verbosity=2)
+          PY
