@@ -14,3 +14,5 @@ Site pages are kept in the `public/` directory, which is the only directory incl
 
 - Software: [AGPL-3.0](LICENSE).
 - Data and text: [CC BY-SA 4.0](LICENSE-DATA). Third-party material and quotations remain under their own terms.
+
+Changes to this repository are built and tested automatically when a pull request is opened.
