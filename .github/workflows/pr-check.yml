@@ -206,3 +206,40 @@ jobs:
           if __name__ == "__main__":
               unittest.main(verbosity=2)
           PY
+      - name: Verify Watch site style, privacy block, and analytics pixel
+        env:
+          BUILD_OUT: ${{ runner.temp }}/sarswatch-build
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          out = Path(os.environ["BUILD_OUT"])
+          expected_sha = "53ed3da8555d18ea0f6153fb1f8546fcf74399561517f2995045c2c502a0896b"
+          shared_bytes = Path("templates/watch-privacy-shared-pre-go.html").read_bytes()
+          assert hashlib.sha256(shared_bytes).hexdigest() == expected_sha, "Shared privacy block hash mismatch"
+          shared_text = shared_bytes.decode("utf-8")
+
+          pages = sorted(out.rglob("*.html"))
+          assert len(pages) == 9, f"Expected 9 HTML pages, got {len(pages)}"
+          assert (out / "robots.txt").read_text() == "User-agent: *\nDisallow: /\n"
+
+          for page in pages:
+              text = page.read_text(encoding="utf-8")
+              rel = page.relative_to(out).as_posix()
+              expected_path = "/" if rel == "index.html" else "/" + rel.removesuffix("index.html")
+              assert '<meta name="robots" content="noindex, nofollow">' in text, rel
+              assert "img-src 'self' https://grokforum.goatcounter.com" in text, rel
+              assert '<div class="draft" role="note"><p><strong>DRAFT.</strong> This site is an unfinished draft and is not published. It is not indexed. Every fact carries a source and a label.</p></div>' in text, rel
+              assert '<a href="https://watch.grokforum.site/" rel="noopener noreferrer">Part of the Watch network — watch.grokforum.site</a>' in text, rel
+              assert "<p>Software: AGPL-3.0. Data and text: CC BY-SA 4.0.</p>" in text, rel
+              assert '<p><abbr title="Errors and omissions excepted">E&amp;OE</abbr>. Findings are subject to the source data. Our methodology is published on the <a href="/method/">Method</a> page. Report errors to <a href="mailto:privacy@grokforum.site">privacy@grokforum.site</a>; confirmed errors will be retracted.</p>' in text, rel
+              pixel = f'<img src="https://grokforum.goatcounter.com/count?p=/sarswatch{expected_path}" alt="" width="1" height="1">'
+              assert text.count(pixel) == 1, f"Missing or duplicate pixel on {rel}"
+
+          privacy_html = (out / "privacy" / "index.html").read_text(encoding="utf-8")
+          assert privacy_html.count(shared_text) == 1, "Shared privacy block must appear byte-for-byte once"
+          assert privacy_html.index(shared_text) < privacy_html.index('<section id="about-this-site">'), "Shared block must precede about-this-site"
+          print(f"Verified Watch style, privacy block, and GoatCounter pixel on {len(pages)} pages.")
+          PY
