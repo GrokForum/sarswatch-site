@@ -149,7 +149,7 @@ jobs:
 
           class RepositoryTests(unittest.TestCase):
               def test_required_files(self):
-                  for p in ["README.md", "LICENSE", "LICENSE-DATA", "STATUS.md",
+                  for p in ["README.md", "LICENSE", "LICENSE-DATA", "COMMERCIAL.md", "STATUS.md",
                             ".github/CODEOWNERS", ".github/workflows/pr-check.yml",
                             ]:
                       with self.subTest(path=p):
@@ -165,6 +165,9 @@ jobs:
               def test_licences(self):
                   self.assertIn("GNU AFFERO GENERAL PUBLIC LICENSE", Path("LICENSE").read_text())
                   self.assertIn("Attribution-ShareAlike 4.0 International", Path("LICENSE-DATA").read_text())
+                  commercial = Path("COMMERCIAL.md").read_text()
+                  self.assertIn("written agreement", commercial)
+                  self.assertIn("privacy@grokforum.site", commercial)
 
               def test_workflow_ownership(self):
                   rules = [line.split() for line in Path(".github/CODEOWNERS").read_text().splitlines()
@@ -192,7 +195,7 @@ jobs:
                   for p in files:
                       rel = p.relative_to(out)
                       self.assertNotIn(rel.parts[0], {"changes", "data", ".github", ".git"})
-                      self.assertNotIn(p.name, {"STATUS.md", "README.md", "CNAME", "INDICATORS.csv", "X_HEADLINE_REGISTER.csv"})
+                      self.assertNotIn(p.name, {"STATUS.md", "README.md", "LICENSE", "LICENSE-DATA", "COMMERCIAL.md", "CODEOWNERS", "CNAME", "INDICATORS.csv", "X_HEADLINE_REGISTER.csv"})
                   pages = [p for p in files if p.suffix.lower() == ".html"]
                   if pages:
                       self.assertEqual((out / "robots.txt").read_text(), "User-agent: *\nDisallow: /\n")
@@ -222,13 +225,13 @@ jobs:
           shared_text = shared_bytes.decode("utf-8")
 
           pages = sorted(out.rglob("*.html"))
-          assert len(pages) == 9, f"Expected 9 HTML pages, got {len(pages)}"
+          assert len(pages) == 10, f"Expected 10 HTML pages, got {len(pages)}"
           assert (out / "robots.txt").read_text() == "User-agent: *\nDisallow: /\n"
 
           for page in pages:
               text = page.read_text(encoding="utf-8")
               rel = page.relative_to(out).as_posix()
-              expected_path = "/" if rel == "index.html" else "/" + rel.removesuffix("index.html")
+              expected_path = "/404/" if rel == "404.html" else "/" if rel == "index.html" else "/" + rel.removesuffix("index.html")
               assert '<meta name="robots" content="noindex, nofollow">' in text, rel
               assert "img-src 'self' https://grokforum.goatcounter.com" in text, rel
               assert '<div class="draft" role="note"><p><strong>DRAFT.</strong> This site is an unfinished draft and is not published. It is not indexed. Every fact carries a source and a label.</p></div>' in text, rel
@@ -242,4 +245,126 @@ jobs:
           assert privacy_html.count(shared_text) == 1, "Shared privacy block must appear byte-for-byte once"
           assert privacy_html.index(shared_text) < privacy_html.index('<section id="about-this-site">'), "Shared block must precede about-this-site"
           print(f"Verified Watch style, privacy block, and GoatCounter pixel on {len(pages)} pages.")
+          import datetime
+          import re
+          from html.parser import HTMLParser
+
+          class Links(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.links = []
+              def handle_starttag(self, tag, attrs):
+                  if tag in ("a", "link", "img"):
+                      self.links.append((tag, dict(attrs)))
+
+          assert (out / "404.html").is_file(), "Missing 404.html"
+          assert not (out / "404").exists(), "Unexpected 404 directory"
+          assert "<h1>Page not found</h1>" in (out / "404.html").read_text(encoding="utf-8")
+
+          repository_files = [
+              "README.md", "LICENSE", "LICENSE-DATA", "COMMERCIAL.md", "STATUS.md",
+              ".github/CODEOWNERS", ".github/workflows/pr-check.yml",
+          ]
+          repository_files += [p.as_posix() for p in sorted(Path("changes").glob("*.md"))]
+          for name in repository_files:
+              assert Path(name).is_file() and Path(name).stat().st_size > 0, name
+              assert not (out / name).exists(), f"Repository file served: {name}"
+          for p in out.rglob("*"):
+              if p.is_file():
+                  source = Path("public") / p.relative_to(out)
+                  assert source.is_file() and source.read_bytes() == p.read_bytes(), p
+          assert len([p for p in out.rglob("*") if p.is_file()]) == len([p for p in Path("public").rglob("*") if p.is_file()])
+
+          def section(text, start, end):
+              assert text.count(start) == 1 and text.count(end) == 1, (start, end)
+              return text[text.index(start):text.index(end) + len(end)]
+
+          def footer_of(text):
+              footer = section(text, "<footer>", "</footer>")
+              return footer[:footer.index("<img ")]
+
+          home = (out / "index.html").read_text(encoding="utf-8")
+          home_header = section(home, "<header>", "</header>").replace(' aria-current="page"', "")
+          home_footer = footer_of(home)
+          assert home_footer.count("<p>") == 4, "Footer must contain four paragraphs"
+          footer_order = ["Status labels:", "Part of the Watch network", "Software: AGPL-3.0.", "Errors and omissions excepted"]
+          assert [home_footer.index(x) for x in footer_order] == sorted(home_footer.index(x) for x in footer_order)
+
+          csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'self\'; img-src \'self\' https://grokforum.goatcounter.com; base-uri \'none\'; form-action \'none\'">'
+          sisters = {
+              "https://publicfunds.grokforum.site/",
+              "https://publicfunds.grokforum.site/#/tools",
+              "https://tenderwatch.grokforum.site/",
+              "https://entitywatch.grokforum.site/",
+              "https://zondowatch.grokforum.site/",
+              "https://lawwatch.grokforum.site/",
+              "https://politicianwatch.grokforum.site/",
+              "https://crimewatch.grokforum.site/",
+              "https://mediawatch.grokforum.site/",
+          }
+          found_sisters = set()
+          updates = set()
+          account_wording = re.compile(r"verified[_ -]+(?:allowlisted|active|official|media|accounts?|date)|allowlisted[_ -]+verified|verified_date", re.I)
+
+          for page in pages:
+              text = page.read_text(encoding="utf-8")
+              rel = page.relative_to(out).as_posix()
+              head = text.split("</head>", 1)[0]
+              assert '<meta name="robots" content="noindex, nofollow">' in head, rel
+              assert csp in head, rel
+              assert '<meta name="referrer" content="no-referrer">' in head, rel
+              assert '<a class="skip" href="#main">Skip to content</a>' in text, rel
+              order = [text.index(x) for x in ('<a class="skip"', '<div class="draft"', "<header>", '<main id="main">', "<footer>")]
+              assert order == sorted(order), rel
+              header = section(text, "<header>", "</header>").replace(' aria-current="page"', "")
+              assert header == home_header, f"Shared header differs on {rel}"
+              assert footer_of(text) == home_footer, f"Shared footer differs on {rel}"
+              assert text.count("https://grokforum.goatcounter.com/count?") == 1, rel
+              assert "/counter/" not in text, rel
+              assert "<script" not in text.lower(), rel
+
+              times = re.findall(r'<p class="meta">Sources last retrieved: <time datetime="([^"]+)">([^<]+)</time>.</p>', text)
+              assert len(times) == 1, f"Missing data update time on {rel}"
+              stamp = datetime.datetime.fromisoformat(times[0][0])
+              assert stamp.utcoffset() == datetime.timedelta(hours=2), rel
+              assert times[0][1] == stamp.strftime("%Y-%m-%d %H:%M") + " SAST", rel
+              updates.add(times[0])
+
+              parser = Links()
+              parser.feed(text)
+              for tag, attrs in parser.links:
+                  href = attrs.get("href", attrs.get("src", ""))
+                  if href.startswith("/") and not href.startswith("//"):
+                      target = href.split("#", 1)[0].lstrip("/")
+                      if not target or target.endswith("/"):
+                          target += "index.html"
+                      assert (out / target).is_file(), (rel, href)
+                  if attrs.get("target") == "_blank":
+                      assert {"noopener", "noreferrer"} <= set((attrs.get("rel") or "").split()), (rel, href)
+                  if tag == "a" and ".grokforum.site" in href and href != "https://watch.grokforum.site/":
+                      assert href in sisters, (rel, href)
+                      assert attrs.get("rel") == "noopener noreferrer", (rel, href)
+                      assert attrs.get("target") is None, (rel, href)
+                      found_sisters.add(href)
+
+          assert found_sisters == sisters, "Missing sister-site links"
+          assert len(updates) == 1, "Data update time differs between pages"
+          nav = section(home, '<nav aria-label="Site">', "</nav>")
+          nav_order = [nav.index('<a href="' + h + '"') for h in ("/", "/method/", "/privacy/", "/tax-base/")]
+          assert nav_order == sorted(nav_order)
+
+          for name in ["changes/", "public/"]:
+              for p in Path(name).rglob("*"):
+                  if p.is_file():
+                      assert not account_wording.search(p.read_text(encoding="utf-8")), p
+          for name in ("README.md", "STATUS.md", "COMMERCIAL.md"):
+              assert not account_wording.search(Path(name).read_text(encoding="utf-8")), name
+          assert "Allowlisted, identity-checked accounts" in (out / "headlines/index.html").read_text(encoding="utf-8")
+          own = privacy_html[privacy_html.index('<section id="about-this-site">'):]
+          assert "Every page on this site includes a single no-JavaScript GoatCounter image pixel" in own
+          sitemap = out / "sitemap.xml"
+          if sitemap.exists():
+              assert "404" not in sitemap.read_text(encoding="utf-8"), "404 page must not be in the sitemap"
+
+          print(f"Checked shared header and footer, internal links, sister sites, data update time and repository files on {len(pages)} pages.")
           PY
