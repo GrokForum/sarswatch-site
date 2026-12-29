@@ -384,4 +384,7 @@ jobs:
           assert '<h2 id="x-register">' in headlines
           assert len(re.findall(r"Published \d{1,2} [A-Z][a-z]+ \d{4}", headlines)) == 15
           assert "R22.2 billion goods detained" not in (out / "enforcement/index.html").read_text(encoding="utf-8")
+          tax = (out / "tax-base/index.html").read_text(encoding="utf-8")
+          assert "7.7% of registered individuals above the tax threshold" in tax
+          assert "of assessed taxpayers" not in tax
           PY
