@@ -7,3 +7,4 @@
 | 29 December 2026 | RFC-SARS-001-site | Added the page-not-found page, `COMMERCIAL.md`, source retrieval time and additional checks; ten HTML pages in total. | Forward revert of this change; see [the change record](changes/RFC-SARS-001-site-error-page.md). |
 | 29 December 2026 | RFC-SARS-001-site | Added source links and dates and corrected published wording and figures. | Forward revert of this change; see [the change record](changes/RFC-SARS-001-site-sources-and-wording.md). |
 | 29 December 2026 | RFC-SARS-001-site | Strengthened build validation and corrected the income tax description. | Forward revert of this change; see [the change record](changes/RFC-SARS-001-site-build-validation.md). |
+| 30 December 2026 | RFC-SARS-002 | Clarify VAT and personal income tax labels. | Forward revert of this change; see [the change record](changes/RFC-SARS-002.md). |
